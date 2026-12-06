@@ -8,10 +8,12 @@ import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { BANNER } from './banner.ts';
 import { Engine } from './engine/engine.ts';
-import { MODEL_REASON, MODEL_RESEARCH } from './engine/llm.ts';
+import { models } from './engine/llm.ts';
 import { toHtml } from './engine/report-html.ts';
 import { toMarkdown } from './engine/report.ts';
+import { apiKeyInfo, DEFAULTS, getSettings, pinned, removeApiKey, saveApiKey, saveSettings } from './engine/settings.ts';
 import { DB_PATH, SqliteStore } from './engine/store.ts';
+import { systemReport, testModel } from './engine/system.ts';
 import { PROFILES, type DomainId, type Profile } from './engine/types.ts';
 
 const PORT = Number(process.env.RCA_PORT || 4477);
@@ -23,7 +25,59 @@ const app = new Hono();
 
 const DOMAIN_IDS = ['auto', 'markets', 'operations', 'software', 'business', 'decision', 'general'];
 
-app.get('/api/health', (c) => c.json({ ok: true, models: { reason: MODEL_REASON, research: MODEL_RESEARCH }, db: DB_PATH }));
+const VERSION = JSON.parse(readFileSync(resolve('package.json'), 'utf8')).version as string;
+
+// Only this app's own pages may change anything. A page from elsewhere that posts to
+// localhost carries its own Origin and is turned away.
+app.use('/api/*', async (c, next) => {
+  const origin = c.req.header('origin');
+  if (origin && c.req.method !== 'GET') {
+    const host = new URL(origin).hostname;
+    if (host !== '127.0.0.1' && host !== 'localhost') return c.json({ error: 'Requests from other sites are not accepted.' }, 403);
+  }
+  await next();
+});
+
+app.get('/api/health', (c) => c.json({ ok: true, version: VERSION, models: models(), db: DB_PATH }));
+
+// ---------- setup and settings ----------
+
+app.get('/api/system', async (c) => c.json({ version: VERSION, ...(await systemReport()) }));
+
+app.post('/api/system/test', async (c) => c.json(await testModel()));
+
+const settingsView = () => ({ settings: getSettings(), defaults: DEFAULTS, pinned: Object.keys(pinned()), apiKey: apiKeyInfo() });
+
+app.get('/api/settings', (c) => c.json(settingsView()));
+
+app.put('/api/settings', async (c) => {
+  saveSettings(await c.req.json().catch(() => ({})));
+  return c.json(settingsView());
+});
+
+app.put('/api/settings/api-key', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const key = String(body.key || '').trim();
+  if (key.length < 20 || /\s/.test(key)) return c.json({ error: 'That does not look like an API key.' }, 400);
+  saveApiKey(key);
+  return c.json(settingsView());
+});
+
+app.delete('/api/settings/api-key', (c) => {
+  removeApiKey();
+  return c.json(settingsView());
+});
+
+/** Every investigation in full, for backup or for moving to another machine. */
+app.get('/api/export.json', (c) => {
+  const all = store.list().map((i) => store.get(i.id));
+  return c.body(JSON.stringify({ app: 'RCA Crunch', version: VERSION, exportedAt: new Date().toISOString(), investigations: all }, null, 2), 200, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Disposition': `attachment; filename="rca-crunch-export-${new Date().toISOString().slice(0, 10)}.json"`,
+  });
+});
+
+// ---------- investigations ----------
 
 app.get('/api/investigations', (c) => c.json(store.list()));
 
@@ -31,8 +85,9 @@ app.post('/api/investigations', async (c) => {
   const body = await c.req.json().catch(() => ({}));
   const statement = String(body.statement || '').trim();
   if (statement.length < 8) return c.json({ error: 'Describe the problem in a sentence or more.' }, 400);
-  const profile: Profile = body.profile in PROFILES ? body.profile : 'standard';
-  const domain = (DOMAIN_IDS.includes(body.domain) ? body.domain : 'auto') as DomainId | 'auto';
+  const defaults = getSettings();
+  const profile: Profile = body.profile in PROFILES ? body.profile : defaults.defaultProfile;
+  const domain = (DOMAIN_IDS.includes(body.domain) ? body.domain : defaults.defaultDomain) as DomainId | 'auto';
   const asOf = /^\d{4}-\d{2}-\d{2}$/.test(body.asOf) ? body.asOf : new Intl.DateTimeFormat('en-CA').format(new Date());
   const inv = engine.create({ statement, context: String(body.context || '').trim() || undefined, domain, profile, asOf });
   return c.json({ id: inv.id });

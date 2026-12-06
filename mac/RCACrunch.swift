@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var status: NSTextField!
     var server: Process?
     let defaults = UserDefaults.standard
-    let handlers = ["saveFile", "drag", "zoomWindow", "notify", "badge", "copy", "exportPdf", "printReport"]
+    let handlers = ["saveFile", "drag", "zoomWindow", "notify", "badge", "copy", "exportPdf", "printReport", "reveal"]
 
     // The report being rendered off screen for PDF export or printing.
     var reportView: WKWebView?
@@ -225,6 +225,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         case "printReport":
             guard let id = body["id"] as? String else { return }
             printReport(id: id)
+        case "reveal":
+            guard let path = body["path"] as? String else { return }
+            NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
         case "copy":
             guard let text = body["text"] as? String else { return }
             NSPasteboard.general.clearContents()
@@ -524,6 +527,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         }
         menu("RCA Crunch", [
             item("About RCA Crunch", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+            .separator(),
+            ui("Settings…", "settings", ","),
             .separator(),
             item("Hide RCA Crunch", #selector(NSApplication.hide(_:)), "h"),
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),

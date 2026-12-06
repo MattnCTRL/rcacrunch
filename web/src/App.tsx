@@ -3,6 +3,7 @@ import { CausalMap } from './CausalMap.tsx';
 import { Inspector } from './Inspector.tsx';
 import { api, copyText, isNative, judged, saveFile, STAGES, timeAgo, type Investigation, type InvestigationSummary } from './lib.tsx';
 import { applyTheme, dragRegion, elapsed, Menu, MenuButton, native, Palette, Resizer, toast, Toasts, useLocal, type Command, type MenuItem, type Theme } from './shell.tsx';
+import { Onboarding, SettingsPanel, useSetup } from './Setup.tsx';
 import { Activity, EvidenceView, Findings, Matrix, ReportView } from './views.tsx';
 
 type Tab = 'findings' | 'map' | 'matrix' | 'evidence' | 'activity' | 'report';
@@ -43,6 +44,10 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [welcome, setWelcome] = useState(false);
+  const [draftKey, setDraftKey] = useState(0);
+  const setup = useSetup();
   const closeMenu = useCallback(() => setMenu(null), []);
   const [, tick] = useState(0);
 
@@ -96,6 +101,12 @@ export function App() {
   );
 
   useEffect(() => applyTheme(theme), [theme]);
+
+  // The first-run setup shows until it has been completed or skipped once.
+  const firstRun = setup.view ? !setup.view.settings.onboarded : false;
+  useEffect(() => {
+    if (firstRun) setWelcome(true);
+  }, [firstRun]);
 
   useEffect(() => {
     document.body.classList.toggle('native', isNative());
@@ -239,6 +250,7 @@ export function App() {
       else if (name === 'exportMd' && inv) exportMarkdown({ id: inv.id, title: inv.frame?.title ?? '' });
       else if (name === 'print' && inv) printReport(inv.id);
       else if (name === 'open' && arg) open(arg);
+      else if (name === 'settings') setSettingsOpen(true);
     },
     [id, inv, open, step, exportPdf, exportMarkdown, printReport, setSidebarOpen, setInspectorOpen],
   );
@@ -252,6 +264,9 @@ export function App() {
       if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         command('palette');
+      } else if (mod && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen(true);
       } else if (e.key === 'Escape' && !palette && sel && !(e.target as HTMLElement).closest('input, textarea')) setSel('');
     };
     window.addEventListener('keydown', key);
@@ -268,6 +283,7 @@ export function App() {
       if (inv.synthesis) c.push({ id: 'copy', group: 'Actions', label: 'Copy summary', run: copySummary });
       DEPTHS.forEach((d) => c.push({ id: `again-${d.id}`, group: 'Actions', label: `Run this again: ${d.name}`, run: () => runAgain(inv.id, d.id) }));
     }
+    c.push({ id: 'settings', group: 'Actions', label: 'Settings…', hint: '⌘,', run: () => setSettingsOpen(true) });
     c.push({ id: 'sidebar', group: 'View', label: sidebarOpen ? 'Hide sidebar' : 'Show sidebar', hint: '⌃⌘S', run: () => command('sidebar') });
     c.push({ id: 'inspector', group: 'View', label: inspectorOpen ? 'Hide inspector' : 'Show inspector', hint: '⌥⌘I', run: () => command('inspector') });
     (['auto', 'light', 'dark'] as Theme[]).forEach((t) =>
@@ -382,15 +398,20 @@ export function App() {
               Nublear
             </a>
           </div>
-          <MenuButton
-            className="btn icon"
-            title="Appearance"
-            label="◐"
-            items={(['auto', 'light', 'dark'] as Theme[]).map((t) => ({
-              label: `${theme === t ? '✓ ' : '   '}${t === 'auto' ? 'Match the system' : t === 'light' ? 'Light' : 'Dark'}`,
-              onSelect: () => setTheme(t),
-            }))}
-          />
+          <div className="side-tools">
+            <MenuButton
+              className="btn icon"
+              title="Appearance"
+              label="◐"
+              items={(['auto', 'light', 'dark'] as Theme[]).map((t) => ({
+                label: `${theme === t ? '✓ ' : '   '}${t === 'auto' ? 'Match the system' : t === 'light' ? 'Light' : 'Dark'}`,
+                onSelect: () => setTheme(t),
+              }))}
+            />
+            <button className="btn icon" title="Settings (⌘,)" onClick={() => setSettingsOpen(true)}>
+              ⚙
+            </button>
+          </div>
         </div>
         {sidebarOpen && <Resizer edge="left" width={sidebarW} min={200} max={420} onChange={setSidebarW} />}
       </aside>
@@ -405,7 +426,16 @@ export function App() {
                 </button>
               )}
             </div>
+            {setup.system && !setup.system.ready && (
+              <div className="banner">
+                <span>Claude is not connected yet, so investigations cannot start.</span>
+                <button className="btn" onClick={() => setSettingsOpen(true)}>
+                  Open Settings
+                </button>
+              </div>
+            )}
             <Composer
+              key={draftKey}
               onStarted={(newId) => {
                 refresh();
                 open(newId);
@@ -558,6 +588,30 @@ export function App() {
         )}
       </main>
 
+      {welcome && (
+        <Onboarding
+          setup={setup}
+          onDone={(example) => {
+            if (example) localStorage.setItem('rca.draft', JSON.stringify(example));
+            setWelcome(false);
+            open('');
+            setDraftKey((k) => k + 1);
+          }}
+        />
+      )}
+      {settingsOpen && !welcome && (
+        <SettingsPanel
+          setup={setup}
+          theme={theme}
+          onTheme={setTheme}
+          count={list.length}
+          onClose={() => setSettingsOpen(false)}
+          onRerunSetup={() => {
+            setSettingsOpen(false);
+            setWelcome(true);
+          }}
+        />
+      )}
       {menu && <Menu {...menu} onClose={closeMenu} />}
       {palette && <Palette commands={commands} onClose={() => setPalette(false)} />}
       <Toasts />

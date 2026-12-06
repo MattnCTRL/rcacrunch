@@ -33,20 +33,32 @@ Financial markets, business performance, operations and process, software incide
 
 ## Running it
 
-Requirements: macOS, Node 22 or later, and the [Claude Code](https://claude.com/claude-code) CLI signed in (`claude`). The engine calls Claude through the CLI.
+You need macOS, Node 22 or later, and the [Claude Code](https://claude.com/claude-code) CLI. The engine reaches Claude through the CLI, on your own account.
 
 ```sh
-npm install
+git clone https://github.com/MattnCTRL/rcacrunch.git
+cd rcacrunch
+npm run setup                 # installs, builds the interface, checks this machine
+npm run app                   # builds RCA Crunch.app and puts it in /Applications
+```
 
-# Mac app
-./mac/build.sh --install      # builds and copies RCA Crunch.app to /Applications
+Open RCA Crunch. The first launch walks through connecting Claude, choosing a default depth and setting a cost limit, and ends on your first question.
 
-# or in a browser
+Prefer a browser or a terminal:
+
+```sh
 npm start                     # http://127.0.0.1:4477
-
-# or from the terminal
 npm run rca -- "Tesla stock went down 2.5% today, why was that" --profile quick
 ```
+
+### Connecting an account
+
+RCA Crunch has no account of its own. Model calls are paid for in one of two ways, chosen during setup and changeable in Settings (⌘,):
+
+- **Claude subscription.** Sign in once with `claude auth login`. Runs draw on your plan's usage.
+- **Anthropic API key.** Paste a key in Settings. Runs are billed to your Console account at standard API rates. The key is kept in a file only your user can read, beside the database, and is never sent back to the interface.
+
+`npm run doctor` reports whether the machine is ready and what to fix if it is not. Add `--test` to make one small model call and prove the whole path.
 
 Three depths:
 
@@ -63,6 +75,7 @@ The window drags from anywhere along the top, remembers its size, text size and 
 | Keys | Action |
 |---|---|
 | ⌘N | New investigation |
+| ⌘, | Settings: account, model, defaults, data |
 | ⌘1 to ⌘6 | Findings, causal map, matrix, evidence, activity, report |
 | ⌘K | Command palette: jump to any investigation or action |
 | ⌘F | Search investigations |
@@ -86,15 +99,33 @@ To produce the PDF from a script, without opening the app:
 
 Investigations are stored in a local SQLite database at `data/rcacrunch.db`. Nothing leaves the machine except the model calls and the web research they perform.
 
+### The command line
+
+```sh
+npm run rca -- list                              # investigations in the local database
+npm run rca -- show 9a52                         # the finding and root causes of one
+npm run rca -- export 9a52 --format html         # md, html or json
+npm run rca -- config                            # every setting and where it comes from
+npm run rca -- config set budgetUsd 20           # stop a run once it has cost $20
+npm run doctor                                   # is this machine ready?
+```
+
 ### Configuration
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `RCA_PORT` | `4477` | Local server port |
-| `RCA_DB` | `data/rcacrunch.db` | Database file |
-| `RCA_MODEL` | `claude-opus-5-5` | Model for every stage |
-| `RCA_MODEL_REASON`, `RCA_MODEL_RESEARCH` | | Override the model for reasoning or research stages |
-| `RCA_CONCURRENCY` | `5` | Model calls in flight at once |
+Settings live in `data/settings.json` and are edited in the app or with `config set`. An environment variable wins over a saved setting and shows as locked in Settings. [.env.example](.env.example) lists them all.
+
+| Setting | Variable | Default | Purpose |
+|---|---|---|---|
+| `model` | `RCA_MODEL`, `RCA_MODEL_REASON` | `claude-opus-5-5` | Model for reasoning stages |
+| `researchModel` | `RCA_MODEL_RESEARCH` | same as `model` | Model for web research |
+| `billing` | `RCA_BILLING` | `subscription` | `subscription` or `api_key` |
+| `budgetUsd` | `RCA_BUDGET_USD` | `0` (none) | Stop tracing once a run has cost this much |
+| `concurrency` | `RCA_CONCURRENCY` | `5` | Model calls in flight at once |
+| `defaultProfile` | | `standard` | Depth a new investigation starts with |
+| `defaultDomain` | | `auto` | Domain pack a new investigation starts with |
+| `claudePath` | `RCA_CLAUDE_BIN` | found on `PATH` | Where the `claude` executable is |
+| | `RCA_PORT` | `4477` | Local server port |
+| | `RCA_DB` | `data/rcacrunch.db` | Database file; settings and reports live beside it |
 
 ## How it works
 
@@ -107,12 +138,24 @@ src/engine/scoring.ts      probabilities, caps, contribution, classification
 src/engine/domains.ts      domain packs
 src/engine/connectors/     measured data (market prices)
 src/engine/store.ts        storage
+src/engine/llm.ts          the one place that knows how a model is reached
+src/engine/settings.ts     saved settings and the API key file
+src/engine/system.ts       the readiness report behind setup, Settings and doctor
 src/server.ts              local API and event stream
 web/                       interface (React)
 mac/                       macOS app shell (Swift)
 ```
 
-## Development
+## Building on it
+
+RCA Crunch is meant to be extended. Each of these is one file:
+
+- **A new field.** Add a domain pack: the families of cause to sweep, what good evidence looks like, what a root is.
+- **Your own data.** Add a connector that measures the problem before reasoning starts, the way the markets connector measures a price move.
+- **Another model provider.** Replace the body of `call` in `src/engine/llm.ts`.
+- **Hosted storage.** Implement the five-method `Store` interface.
+
+[docs/EXTENDING.md](docs/EXTENDING.md) has a worked example of each and the local API reference. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup, checks and style.
 
 ```sh
 npm test            # scoring tests

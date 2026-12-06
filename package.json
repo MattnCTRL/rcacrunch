@@ -7,7 +7,9 @@
   "description": "RCA Crunch: evidence-scored, multi-layer root cause analysis engine",
   "author": "Nublear (https://nublear.com)",
   "homepage": "https://nublear.com",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "start": "npm run build:web && tsx --disable-warning=ExperimentalWarning src/server.ts",
     "server": "tsx --disable-warning=ExperimentalWarning src/server.ts",
@@ -15,7 +17,10 @@
     "build:web": "vite build",
     "rca": "tsx --disable-warning=ExperimentalWarning src/cli.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
-    "test": "tsx --disable-warning=ExperimentalWarning --test test/*.test.ts"
+    "test": "tsx --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "doctor": "tsx --disable-warning=ExperimentalWarning src/cli.ts doctor",
+    "setup": "npm install --no-audit --no-fund && npm run build:web && npm run doctor",
+    "app": "./mac/build.sh --install"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.7",

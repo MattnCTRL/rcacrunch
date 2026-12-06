@@ -7,7 +7,8 @@
 
 import { randomUUID } from 'node:crypto';
 import { marketSnapshot } from './connectors/markets.ts';
-import { call, MODEL_REASON, MODEL_RESEARCH } from './llm.ts';
+import { call, models } from './llm.ts';
+import { getSettings } from './settings.ts';
 import { actionPriority, allocateContribution, causalChains, clamp, classify, scoreNode, THRESHOLD } from './scoring.ts';
 import * as S from './stages.ts';
 import type { Store } from './store.ts';
@@ -262,7 +263,7 @@ export class Engine {
       prompt: S.intake.prompt(inv),
       schema: S.intake.schema,
       effort: 'low',
-      model: MODEL_REASON,
+      model: models().reason,
       signal,
       timeoutMs: 180_000,
     });
@@ -295,7 +296,7 @@ export class Engine {
       schema: S.frame.schema,
       web: true,
       effort: cfg.effortReason === 'xhigh' ? 'high' : cfg.effortReason,
-      model: MODEL_REASON,
+      model: models().reason,
       signal,
       timeoutMs: 720_000,
     });
@@ -341,6 +342,7 @@ export class Engine {
     for (;;) {
       if (signal.aborted) throw new Error('cancelled');
       while (inv.stats.expansions < cfg.maxExpansions && inflight.size < PARALLEL_EXPANSIONS) {
+        if (this.overBudget(inv)) break;
         const next = this.pickNext(inv);
         if (!next) break;
         next.status = 'expanding';
@@ -371,6 +373,17 @@ export class Engine {
       .sort((a, b) => b.globalWeight - a.globalWeight)[0];
   }
 
+  /** True once a run has spent its cost limit. Tracing stops there and the findings are written from what exists. */
+  private overBudget(inv: Investigation): boolean {
+    const limit = getSettings().budgetUsd;
+    if (!limit || inv.stats.costUsd < limit) return false;
+    if (!inv.budgetStop) {
+      inv.budgetStop = true;
+      this.log(inv, 'warn', `Reached the cost limit of $${limit.toFixed(2)} for a run. No further causes will be traced.`);
+    }
+    return true;
+  }
+
   /** Record why each surviving but untraced cause was left where it is. */
   private finalise(inv: Investigation): void {
     const cfg = PROFILES[inv.input.profile];
@@ -381,7 +394,9 @@ export class Engine {
           ? `Reached the depth limit of ${cfg.maxDepth} levels for a ${inv.input.profile} investigation. A deeper cause likely exists.`
           : n.globalWeight < THRESHOLD.drillWeight
             ? `Accounts for only ${Math.round(n.globalWeight * 100)}% of the effect, too little to justify tracing further.`
-            : `Not traced further within the ${inv.input.profile} budget. A deeper cause likely exists.`;
+            : inv.budgetStop
+              ? `Not traced further: the run reached its cost limit. A deeper cause likely exists.`
+              : `Not traced further within the ${inv.input.profile} budget. A deeper cause likely exists.`;
     }
     classify(inv);
   }
@@ -398,7 +413,7 @@ export class Engine {
         prompt: S.generate.prompt(inv, parent, cfg.researchPerNode + 1),
         schema: S.generate.schema,
         effort: cfg.effortReason === 'xhigh' ? 'high' : cfg.effortReason,
-        model: MODEL_REASON,
+        model: models().reason,
         signal,
         timeoutMs: 480_000,
       });
@@ -428,7 +443,7 @@ export class Engine {
               schema: S.research.schema,
               web: true,
               effort: cfg.effortResearch,
-              model: MODEL_RESEARCH,
+              model: models().research,
               signal,
               timeoutMs: 900_000,
             });
@@ -465,7 +480,7 @@ export class Engine {
         prompt: S.judge.prompt(inv, parent, chosen),
         schema: S.judge.schema,
         effort: cfg.effortReason,
-        model: MODEL_REASON,
+        model: models().reason,
         signal,
         timeoutMs: 600_000,
       });
@@ -507,7 +522,7 @@ export class Engine {
             schema: S.challenge.schema,
             web: true,
             effort: cfg.effortReason === 'xhigh' ? 'high' : cfg.effortReason,
-            model: MODEL_REASON,
+            model: models().reason,
             signal,
             timeoutMs: 900_000,
           });
@@ -586,7 +601,7 @@ export class Engine {
       prompt: S.synthesize.prompt(inv, chains),
       schema: S.synthesize.schema,
       effort: PROFILES[inv.input.profile].effortReason,
-      model: MODEL_REASON,
+      model: models().reason,
       signal,
       timeoutMs: 600_000,
     });

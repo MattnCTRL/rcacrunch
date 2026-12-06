@@ -1,12 +1,17 @@
-// Model access. Every call is a `claude -p` child process on the Claude subscription: no API key
-// is read, and the key variables are stripped from the child so a stray one cannot switch billing.
+// Model access. Every call is a `claude -p` child process. By default it runs on the signed-in
+// Claude subscription, and the key variables are stripped from the child so a stray one cannot
+// switch billing. When the user has chosen to bill an API key instead, that key alone is passed.
 // The child gets no settings, no MCP servers, no slash commands and no session file, so a run
 // leaves nothing behind and cannot be captured by hooks on this machine.
+//
+// This file is the only place that knows how a model is reached. To put the engine behind a
+// different provider, keep `call` and replace what is underneath it.
 
 import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { apiKey, getSettings } from './settings.ts';
 
 export interface CallOptions {
   label: string;
@@ -39,10 +44,11 @@ const STRIP = [
   'CLAUDE_CODE_SSE_PORT',
 ];
 
-export const MODEL_REASON = process.env.RCA_MODEL_REASON || process.env.RCA_MODEL || 'claude-opus-5-5';
-export const MODEL_RESEARCH = process.env.RCA_MODEL_RESEARCH || process.env.RCA_MODEL || 'claude-opus-5-5';
-const CLAUDE_BIN = process.env.RCA_CLAUDE_BIN || 'claude';
-const CONCURRENCY = Number(process.env.RCA_CONCURRENCY || 5);
+/** The models in use right now, read from settings on every call so a change applies to the next one. */
+export function models(): { reason: string; research: string } {
+  const s = getSettings();
+  return { reason: s.model, research: s.researchModel || s.model };
+}
 
 // An empty working directory, so the child finds no project files or instructions to pick up.
 const workdir = mkdtempSync(join(tmpdir(), 'rcacrunch-'));
@@ -50,7 +56,7 @@ const workdir = mkdtempSync(join(tmpdir(), 'rcacrunch-'));
 let active = 0;
 const waiting: (() => void)[] = [];
 async function acquire(): Promise<void> {
-  if (active < CONCURRENCY) {
+  if (active < getSettings().concurrency) {
     active++;
     return;
   }
@@ -67,7 +73,7 @@ function runOnce(o: CallOptions): Promise<{ envelope: any; stderr: string }> {
     const tools = o.web ? 'WebSearch,WebFetch' : '';
     const args = [
       '-p',
-      '--model', o.model || MODEL_REASON,
+      '--model', o.model || models().reason,
       '--effort', o.effort || 'medium',
       '--tools', tools,
       '--strict-mcp-config',
@@ -79,10 +85,17 @@ function runOnce(o: CallOptions): Promise<{ envelope: any; stderr: string }> {
       '--output-format', 'json',
     ];
     if (o.web) args.push('--allowedTools', tools);
+    const settings = getSettings();
+    const bin = settings.claudePath || 'claude';
     const env = { ...process.env };
     for (const k of STRIP) delete env[k];
+    if (settings.billing === 'api_key') {
+      const key = apiKey();
+      if (!key) return reject(new LlmError('Billing is set to an API key, but no key has been saved. Add one in Settings.'));
+      env.ANTHROPIC_API_KEY = key;
+    }
 
-    const child = spawn(CLAUDE_BIN, args, { cwd: workdir, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, { cwd: workdir, env, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
     let err = '';
     let done = false;
@@ -106,7 +119,7 @@ function runOnce(o: CallOptions): Promise<{ envelope: any; stderr: string }> {
 
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
-    child.on('error', (e) => finish(() => reject(new LlmError(`could not start ${CLAUDE_BIN}: ${e.message}`))));
+    child.on('error', (e) => finish(() => reject(new LlmError(`could not start ${bin}: ${e.message}`))));
     child.on('close', (code) =>
       finish(() => {
         try {
