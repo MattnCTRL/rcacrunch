@@ -20,28 +20,22 @@ export function toMarkdown(inv: Investigation): string {
   const s = inv.synthesis;
   const out: string[] = [];
   out.push(`# ${f?.title || 'Root cause analysis'}`, '');
-  out.push(`**Question:** ${inv.input.statement}`, '');
-  out.push(`*${inv.input.asOf} · ${inv.input.profile} investigation · ${inv.status}*`, '');
-  if (s) out.push(`## Finding`, '', `**${s.headline}**`, '', s.answer, '');
-  if (f) {
-    out.push(`## Problem baseline`, '');
-    out.push(`- **Effect:** ${f.effect}`);
-    out.push(`- **Premise:** ${f.premise.status}. ${f.premise.note}`);
-    out.push(`- **Significance:** ${f.significance.verdict.replace(/_/g, ' ')}. ${f.significance.note}`);
-    out.push(`- **Boundary:** ${f.boundary}`, '');
-    if (f.isIsNot.length) {
-      out.push(`| | Is | Is not |`, `|---|---|---|`);
-      for (const r of f.isIsNot) out.push(`| ${r.dimension} | ${r.is} | ${r.isNot} |`);
-      out.push('');
-    }
-    if (f.components.length) {
-      out.push(`**Decomposition**`, '');
-      for (const c of f.components) out.push(`- ${c.name}${c.share >= 0 ? ` (${pc(c.share)})` : ''}: ${c.note}`);
-      out.push('');
-    }
-  }
+  out.push(`> **The question.** ${inv.input.statement}`, '');
+  if (s) out.push(`**Bottom line.** ${s.headline}`, '');
+  const scored = Object.values(inv.nodes).filter((n) => n.parentId !== null && Object.keys(n.criteria).length);
+  const facts = [
+    inv.input.asOf,
+    `${inv.input.profile} investigation`,
+    `${scored.length} causes researched`,
+    `${Object.keys(inv.evidence).length} evidence items`,
+    ...(inv.stats.costUsd > 0 ? [`report cost $${inv.stats.costUsd.toFixed(2)}`] : []),
+    ...(inv.status === 'complete' ? [] : [inv.status]),
+  ];
+  out.push(`*${facts.join(' · ')}*`, '');
+  if (f && f.premise.status !== 'confirmed') out.push(`**Premise ${f.premise.status}.** ${f.premise.note}`, '');
+  if (s) out.push(`## Summary`, '', s.answer, '');
   if (s?.chains.length) {
-    out.push(`## Causal chains`, '');
+    out.push(`## How the causes connect`, '');
     s.chains.forEach((c, i) => {
       out.push(`### Chain ${i + 1} (through a cause carrying ${pc(inv.nodes[c.path[1] ?? c.leafId]?.globalWeight ?? c.weight)} of the effect)`, '');
       c.path.forEach((id, d) => {
@@ -65,15 +59,32 @@ export function toMarkdown(inv: Investigation): string {
     out.push('');
   }
   if (s?.actions.length) {
-    out.push(`## Actions`, '', `| Priority | Action | Type | Strength | Impact | Effort |`, `|---|---|---|---|---|---|`);
+    out.push(`## What to do`, '', `| Priority | Action | Type | Strength | Impact | Effort |`, `|---|---|---|---|---|---|`);
     for (const a of s.actions) out.push(`| ${a.priority.toFixed(1)} | ${a.action} | ${a.type} | ${a.strength} | ${a.impact} | ${a.effort} |`);
     out.push('');
   }
   if (s?.monitors.length) out.push(`## What to watch`, '', ...s.monitors.map((m) => `- **${m.indicator}**: ${m.why}`), '');
-  if (s?.uncertainties.length) out.push(`## Uncertainties`, '', ...s.uncertainties.map((u) => `- ${u}`), '');
+  if (s?.uncertainties.length) out.push(`## What limits confidence`, '', ...s.uncertainties.map((u) => `- ${u}`), '');
   if (s?.wouldChangeMind.length) out.push(`## What would change this conclusion`, '', ...s.wouldChangeMind.map((u) => `- ${u}`), '');
 
-  out.push(`## Every candidate cause, scored`, '');
+  if (f) {
+    out.push(`## Appendix A: Problem baseline`, '');
+    out.push(`- **Effect:** ${f.effect}`);
+    out.push(`- **Premise:** ${f.premise.status}. ${f.premise.note}`);
+    out.push(`- **Significance:** ${f.significance.verdict.replace(/_/g, ' ')}. ${f.significance.note}`);
+    out.push(`- **Boundary:** ${f.boundary}`, '');
+    if (f.isIsNot.length) {
+      out.push(`| | Is | Is not |`, `|---|---|---|`);
+      for (const r of f.isIsNot) out.push(`| ${r.dimension} | ${r.is} | ${r.isNot} |`);
+      out.push('');
+    }
+    if (f.components.length) {
+      out.push(`**Decomposition**`, '');
+      for (const c of f.components) out.push(`- ${c.name}${c.share >= 0 ? ` (${pc(c.share)})` : ''}: ${c.note}`);
+      out.push('');
+    }
+  }
+  out.push(`## Appendix B: Every candidate cause, scored`, '');
   const walk = (id: string) => {
     const n = inv.nodes[id]!;
     if (n.parentId !== null) out.push(...nodeBlock(inv, n), '');
@@ -83,11 +94,11 @@ export function toMarkdown(inv: Investigation): string {
 
   const ev = Object.values(inv.evidence);
   if (ev.length) {
-    out.push(`## Evidence`, '');
+    out.push(`## Appendix C: Evidence`, '');
     for (const e of ev) out.push(`- **${e.id}** ${e.claim} (${e.publisher || e.sourceTitle}${e.publishedAt ? `, ${e.publishedAt}` : ''}; reliability ${e.reliability}/5)${e.url ? ` <${e.url}>` : ''}`);
     out.push('');
   }
-  out.push(`---`, `Produced by RCA Crunch, built by Nublear (nublear.com). ${inv.stats.calls} model calls, ${inv.stats.expansions} levels traced, ${ev.length} evidence items.`);
+  out.push(`---`, `Produced by RCA Crunch, built by Nublear (nublear.com). ${inv.stats.calls} model calls, ${inv.stats.expansions} levels traced, ${ev.length} evidence items${inv.stats.costUsd > 0 ? `, model cost $${inv.stats.costUsd.toFixed(2)} at standard API rates` : ''}.`);
   return out.join('\n');
 }
 

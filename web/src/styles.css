@@ -369,6 +369,11 @@ td.cause { min-width: 300px; }
 th.sortable { cursor: pointer; }
 th.sortable:hover { color: var(--text); }
 
+/* ---------- report preview ---------- */
+.report { display: flex; flex-direction: column; height: 100%; }
+.report-bar { display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--text-2); }
+.report iframe { flex: 1; width: 100%; border: 0; background: #e6e8ec; }
+
 /* ---------- print: the findings only ---------- */
 @media print {
   body { overflow: visible; }

@@ -3,6 +3,7 @@
 // web view, and stops the server again when it quits.
 
 import AppKit
+import PDFKit
 import UserNotifications
 import WebKit
 
@@ -25,7 +26,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var status: NSTextField!
     var server: Process?
     let defaults = UserDefaults.standard
-    let handlers = ["saveFile", "drag", "zoomWindow", "notify", "badge", "print", "copy"]
+    let handlers = ["saveFile", "drag", "zoomWindow", "notify", "badge", "copy", "exportPdf", "printReport"]
+
+    // The report being rendered off screen for PDF export or printing.
+    var reportView: WKWebView?
+    var reportFile: URL?
+    var reportDone: ((URL?) -> Void)?
+
+    /// Set when the app is run as `RCACrunch --export-pdf <investigation> <file>`: write the report and exit.
+    var exportJob: (id: String, file: URL)?
 
     var projectPath: String { Bundle.main.object(forInfoDictionaryKey: "RCAProjectPath") as? String ?? FileManager.default.currentDirectoryPath }
     var logURL: URL {
@@ -35,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        if let job = exportJob { return exportHeadless(job.id, to: job.file) }
         buildMenu()
         buildWindow()
         let center = UNUserNotificationCenter.current()
@@ -132,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         var env = ProcessInfo.processInfo.environment
         if let path = Bundle.main.object(forInfoDictionaryKey: "RCAPath") as? String { env["PATH"] = path }
         env["RCA_PORT"] = String(port)
+        env["RCA_OWNER_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         p.environment = env
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         if let log = try? FileHandle(forWritingTo: logURL) {
@@ -200,8 +211,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             let panel = NSSavePanel()
             panel.nameFieldStringValue = name
             panel.beginSheetModal(for: window) { result in
-                if result == .OK, let url = panel.url { try? text.write(to: url, atomically: true, encoding: .utf8) }
+                guard result == .OK, let url = panel.url else { return }
+                do {
+                    try text.write(to: url, atomically: true, encoding: .utf8)
+                    self.toast("Saved \(url.lastPathComponent)")
+                } catch {
+                    self.fail("The report could not be saved.", error.localizedDescription)
+                }
             }
+        case "exportPdf":
+            guard let id = body["id"] as? String else { return }
+            exportPDF(id: id, name: body["name"] as? String ?? "rca-report.pdf")
+        case "printReport":
+            guard let id = body["id"] as? String else { return }
+            printReport(id: id)
         case "copy":
             guard let text = body["text"] as? String else { return }
             NSPasteboard.general.clearContents()
@@ -217,8 +240,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             content.sound = .default
             content.userInfo = ["id": body["id"] as? String ?? ""]
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
-        case "print":
-            printPage()
         default:
             break
         }
@@ -270,6 +291,193 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         alert.beginSheetModal(for: window) { _ in completionHandler() }
     }
 
+    // MARK: Report document
+
+    /// Renders a report without showing the app, for scripts: no window, no panels.
+    func exportHeadless(_ id: String, to file: URL) {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 816, height: 1056), styleMask: [.borderless], backing: .buffered, defer: false)
+        Task { @MainActor in
+            if await !healthy() {
+                startServer()
+                for _ in 0..<80 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    if await healthy() { break }
+                }
+            }
+            renderReport(id: id) { pdf in
+                var code: Int32 = 1
+                if let pdf {
+                    try? FileManager.default.removeItem(at: file)
+                    if (try? FileManager.default.moveItem(at: pdf, to: file)) != nil {
+                        print(file.path)
+                        code = 0
+                    }
+                }
+                if code != 0 { FileHandle.standardError.write("The report could not be created.\n".data(using: .utf8)!) }
+                self.server?.terminate()
+                exit(code)
+            }
+        }
+    }
+
+    func toast(_ message: String) {
+        let text = message.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+        webView.evaluateJavaScript("window.rcaToast && window.rcaToast('\(text)')")
+    }
+
+    func fail(_ message: String, _ detail: String = "") {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = message
+        alert.informativeText = detail
+        alert.beginSheetModal(for: window)
+    }
+
+    /// Loads the report page off screen and renders it to a paginated Letter PDF.
+    func renderReport(id: String, then done: @escaping (URL?) -> Void) {
+        guard reportView == nil else { return }
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 816, height: 1056))
+        view.navigationDelegate = self
+        window.contentView?.addSubview(view, positioned: .below, relativeTo: status)
+        reportView = view
+        reportDone = done
+        view.load(URLRequest(url: base.appendingPathComponent("api/investigations/\(id)/report.html")))
+    }
+
+    func finishReport(_ url: URL?) {
+        reportView?.removeFromSuperview()
+        reportView = nil
+        let done = reportDone
+        reportDone = nil
+        done?(url)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === reportView else { return }
+        // Give fonts and layout a moment to settle before paginating.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.paginate(webView) }
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if webView === reportView { finishReport(nil) }
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if webView === reportView { finishReport(nil) }
+    }
+
+    func paginate(_ view: WKWebView) {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("rca-\(UUID().uuidString).pdf")
+        let info = NSPrintInfo()
+        info.paperSize = NSSize(width: 612, height: 792)
+        info.topMargin = 54
+        info.bottomMargin = 62
+        info.leftMargin = 54
+        info.rightMargin = 54
+        info.horizontalPagination = .fit
+        info.verticalPagination = .automatic
+        info.isHorizontallyCentered = false
+        info.isVerticallyCentered = false
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = file
+        let op = view.printOperation(with: info)
+        op.showsPrintPanel = false
+        op.showsProgressPanel = false
+        // Lay the page out at the printable width in CSS pixels (96 per inch), so that fitting it
+        // to the paper leaves point sizes in the stylesheet at their true size.
+        let scale: CGFloat = 96.0 / 72.0
+        op.view?.frame = NSRect(x: 0, y: 0, width: (info.paperSize.width - info.leftMargin - info.rightMargin) * scale,
+                                height: (info.paperSize.height - info.topMargin - info.bottomMargin) * scale)
+        reportFile = file
+        op.runModal(for: window, delegate: self, didRun: #selector(paginated(_:success:contextInfo:)), contextInfo: nil)
+    }
+
+    @objc func paginated(_ op: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        // The print system reports back on its own thread.
+        DispatchQueue.main.async {
+            guard success, let file = self.reportFile, let doc = PDFDocument(url: file) else { return self.finishReport(nil) }
+            let title = self.reportView?.title ?? ""
+            self.finishReport(self.addFooters(to: doc, title: title))
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Redraws each page with a running footer: the brand, the report title and the page number.
+    func addFooters(to doc: PDFDocument, title: String) -> URL? {
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("rca-\(UUID().uuidString).pdf")
+        var box = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let ctx = CGContext(out as CFURL, mediaBox: &box, nil) else { return nil }
+        let grey = NSColor(white: 0.48, alpha: 1)
+        let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 7.5), .foregroundColor: grey]
+        let brand = NSMutableAttributedString(string: "RCA Crunch", attributes: [.font: NSFont.systemFont(ofSize: 7.5, weight: .bold), .foregroundColor: NSColor(white: 0.1, alpha: 1)])
+        brand.append(NSAttributedString(string: "  by Nublear", attributes: small))
+        let count = doc.pageCount
+        for index in 0..<count {
+            guard let page = doc.page(at: index) else { continue }
+            var bounds = page.bounds(for: .mediaBox)
+            ctx.beginPage(mediaBox: &bounds)
+            page.draw(with: .mediaBox, to: ctx)
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            NSColor(white: 0.85, alpha: 1).setFill()
+            NSRect(x: 54, y: 40, width: bounds.width - 108, height: 0.5).fill()
+            brand.draw(at: NSPoint(x: 54, y: 26))
+            let number = NSAttributedString(string: "Page \(index + 1) of \(count)", attributes: small)
+            number.draw(at: NSPoint(x: bounds.width - 54 - number.size().width, y: 26))
+            if index > 0 {
+                let middle = NSAttributedString(string: title, attributes: small)
+                let width = min(middle.size().width, 300)
+                middle.draw(with: NSRect(x: (bounds.width - width) / 2, y: 24, width: width, height: 12), options: [.truncatesLastVisibleLine, .usesLineFragmentOrigin])
+            }
+            NSGraphicsContext.restoreGraphicsState()
+            ctx.endPage()
+        }
+        ctx.closePDF()
+
+        // Redrawing drops link annotations, so carry them across.
+        guard let stamped = PDFDocument(url: out) else { return out }
+        for index in 0..<count {
+            guard let from = doc.page(at: index), let to = stamped.page(at: index) else { continue }
+            for note in from.annotations where note.type == "Link" {
+                from.removeAnnotation(note)
+                to.addAnnotation(note)
+            }
+        }
+        stamped.documentAttributes = [PDFDocumentAttribute.titleAttribute: title, PDFDocumentAttribute.creatorAttribute: "RCA Crunch by Nublear"]
+        stamped.write(to: out)
+        return out
+    }
+
+    func exportPDF(id: String, name: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.allowedContentTypes = [.pdf]
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let target = panel.url else { return }
+            self.toast("Preparing the report…")
+            self.renderReport(id: id) { file in
+                guard let file else { return self.fail("The report could not be created.") }
+                do {
+                    _ = try FileManager.default.replaceItemAt(target, withItemAt: file)
+                    self.toast("Saved \(target.lastPathComponent)")
+                    NSWorkspace.shared.open(target)
+                } catch {
+                    self.fail("The report could not be saved.", error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func printReport(id: String) {
+        toast("Preparing the report…")
+        renderReport(id: id) { file in
+            guard let file, let doc = PDFDocument(url: file),
+                  let op = doc.printOperation(for: NSPrintInfo.shared, scalingMode: .pageScaleNone, autoRotate: false)
+            else { return self.fail("The report could not be created.") }
+            op.runModal(for: self.window, delegate: nil, didRun: nil, contextInfo: nil)
+        }
+    }
+
     // MARK: Menu actions
 
     func send(_ name: String, _ arg: String = "") {
@@ -284,12 +492,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 
     @objc func reload() { webView.reload() }
     @objc func showLog() { NSWorkspace.shared.open(logURL) }
-    @objc func printPage() {
-        let op = webView.printOperation(with: NSPrintInfo.shared)
-        op.view?.frame = webView.bounds
-        op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
-    }
-
     func setZoom(_ value: Double) {
         let z = min(1.6, max(0.7, value))
         webView.pageZoom = z
@@ -331,8 +533,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         menu("File", [
             ui("New Investigation", "new", "n"),
             .separator(),
-            ui("Export Report…", "export", "e"),
-            item("Print…", #selector(printPage), "p"),
+            ui("Export as PDF…", "export", "e"),
+            ui("Export as Markdown…", "exportMd", "e", [.command, .shift]),
+            ui("Print Report…", "print", "p"),
             .separator(),
             item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
         ])
@@ -353,6 +556,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
             ui("Matrix", "tab:3", "3"),
             ui("Evidence", "tab:4", "4"),
             ui("Activity", "tab:5", "5"),
+            ui("Report", "tab:6", "6"),
             .separator(),
             ui("Show or Hide Sidebar", "sidebar", "s", [.command, .control]),
             ui("Show or Hide Inspector", "inspector", "i", [.command, .option]),
@@ -384,5 +588,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-app.setActivationPolicy(.regular)
+let arguments = CommandLine.arguments
+if let flag = arguments.firstIndex(of: "--export-pdf"), arguments.count > flag + 2 {
+    delegate.exportJob = (arguments[flag + 1], URL(fileURLWithPath: arguments[flag + 2]))
+    app.setActivationPolicy(.accessory)
+} else {
+    app.setActivationPolicy(.regular)
+}
 app.run()

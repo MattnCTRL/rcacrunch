@@ -3,9 +3,9 @@ import { CausalMap } from './CausalMap.tsx';
 import { Inspector } from './Inspector.tsx';
 import { api, copyText, isNative, judged, saveFile, STAGES, timeAgo, type Investigation, type InvestigationSummary } from './lib.tsx';
 import { applyTheme, dragRegion, elapsed, Menu, MenuButton, native, Palette, Resizer, toast, Toasts, useLocal, type Command, type MenuItem, type Theme } from './shell.tsx';
-import { Activity, EvidenceView, Findings, Matrix } from './views.tsx';
+import { Activity, EvidenceView, Findings, Matrix, ReportView } from './views.tsx';
 
-type Tab = 'findings' | 'map' | 'matrix' | 'evidence' | 'activity';
+type Tab = 'findings' | 'map' | 'matrix' | 'evidence' | 'activity' | 'report';
 type Depth = 'quick' | 'standard' | 'deep';
 const TABS: { id: Tab; label: string }[] = [
   { id: 'findings', label: 'Findings' },
@@ -13,6 +13,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'matrix', label: 'Matrix' },
   { id: 'evidence', label: 'Evidence' },
   { id: 'activity', label: 'Activity' },
+  { id: 'report', label: 'Report' },
 ];
 
 const EXAMPLES: { tag: string; text: string }[] = [
@@ -29,11 +30,12 @@ const DEPTHS: { id: Depth; name: string; note: string }[] = [
   { id: 'deep', name: 'Deep', note: 'Up to 5 levels, every level red-teamed. An hour or more.' },
 ];
 
-const fileName = (title: string) => `${(title || 'rca-report').replace(/[^\w -]+/g, '').trim().replace(/\s+/g, '-')}.md`;
+const fileName = (title: string, ext: string) => `${(title || 'rca-report').replace(/[^\w -]+/g, '').trim().replace(/\s+/g, '-')}.${ext}`;
+const reportUrl = (id: string, print = false) => `/api/investigations/${id}/report.html${print ? '?print=1' : ''}`;
 
 export function App() {
   const [list, setList] = useState<InvestigationSummary[]>([]);
-  const [id, setId] = useState<string>(() => location.hash.slice(1));
+  const [id, setId] = useState<string>(() => location.hash.slice(1) || localStorage.getItem('rca.lastOpen') || '');
   const [inv, setInv] = useState<Investigation | null>(null);
   const [tab, setTab] = useState<Tab>('map');
   const [sel, setSel] = useState('');
@@ -41,6 +43,7 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const [, tick] = useState(0);
 
   const [theme, setTheme] = useLocal<Theme>('theme', 'auto');
@@ -56,12 +59,17 @@ export function App() {
 
   const refresh = useCallback(() => api<InvestigationSummary[]>('/investigations').then(setList).catch(() => {}), []);
 
+  const current = useRef(id);
   const show = useCallback((next: string) => {
+    // Selecting what is already open must not clear it: nothing would load it again.
+    if (next === current.current) return;
+    current.current = next;
     setId(next);
     setSel('');
     setInv(null);
     setRenaming(false);
     window.history.replaceState(null, '', next ? `#${next}` : location.pathname);
+    localStorage.setItem('rca.lastOpen', next);
   }, []);
 
   const open = useCallback(
@@ -116,8 +124,10 @@ export function App() {
     if (!id) return;
     const es = new EventSource(`/api/investigations/${id}/events`);
     es.addEventListener('state', (e) => setInv(JSON.parse((e as MessageEvent).data)));
+    // A remembered investigation may have been deleted since.
+    api(`/investigations/${id}`).catch(() => show(''));
     return () => es.close();
-  }, [id]);
+  }, [id, show]);
 
   // Land on the map while it runs and on the findings once they exist.
   useEffect(() => {
@@ -142,9 +152,19 @@ export function App() {
 
   // ---------- actions ----------
 
-  const exportReport = useCallback(async (target: { id: string; title: string }) => {
+  const exportMarkdown = useCallback(async (target: { id: string; title: string }) => {
     const text = await fetch(`/api/investigations/${target.id}/report.md`).then((r) => r.text());
-    saveFile(fileName(target.title), text);
+    saveFile(fileName(target.title, 'md'), text);
+  }, []);
+
+  // In the Mac app the report is rendered to a paginated PDF natively; in a browser the
+  // report opens in its own tab with the print dialog, where "Save as PDF" does the same.
+  const exportPdf = useCallback((target: { id: string; title: string }) => {
+    if (!native('exportPdf', { id: target.id, name: fileName(target.title, 'pdf') })) window.open(reportUrl(target.id, true), '_blank');
+  }, []);
+
+  const printReport = useCallback((target: string) => {
+    if (!native('printReport', { id: target })) window.open(reportUrl(target, true), '_blank');
   }, []);
 
   const remove = useCallback(
@@ -190,14 +210,15 @@ export function App() {
   const itemMenu = useCallback(
     (i: { id: string; title: string; status: string }): MenuItem[] => [
       { label: 'Rename…', onSelect: () => (i.id === id ? setRenaming(true) : (open(i.id), setTimeout(() => setRenaming(true), 300))) },
-      { label: 'Export report…', onSelect: () => exportReport(i) },
+      { label: 'Export as PDF…', onSelect: () => exportPdf(i) },
+      { label: 'Export as Markdown…', onSelect: () => exportMarkdown(i) },
       { separator: true, label: '' },
       ...DEPTHS.map((d) => ({ label: `Run again: ${d.name}`, onSelect: () => runAgain(i.id, d.id) })),
       { separator: true, label: '' },
       ...(i.status === 'running' ? [{ label: 'Stop', onSelect: () => void api(`/investigations/${i.id}/cancel`, { method: 'POST' }) }] : []),
       { label: 'Delete…', danger: true, onSelect: () => remove(i.id) },
     ],
-    [id, open, exportReport, runAgain, remove],
+    [id, open, exportPdf, exportMarkdown, runAgain, remove],
   );
 
   // ---------- commands (menu bar, shortcuts, palette) ----------
@@ -214,15 +235,17 @@ export function App() {
       else if (name === 'inspector') setInspectorOpen((v) => !v);
       else if (name === 'back') step(-1);
       else if (name === 'forward') step(1);
-      else if (name === 'export' && inv) exportReport({ id: inv.id, title: inv.frame?.title ?? '' });
-      else if (name === 'print') native('print') || window.print();
+      else if (name === 'export' && inv) exportPdf({ id: inv.id, title: inv.frame?.title ?? '' });
+      else if (name === 'exportMd' && inv) exportMarkdown({ id: inv.id, title: inv.frame?.title ?? '' });
+      else if (name === 'print' && inv) printReport(inv.id);
       else if (name === 'open' && arg) open(arg);
     },
-    [id, inv, open, step, exportReport, setSidebarOpen, setInspectorOpen],
+    [id, inv, open, step, exportPdf, exportMarkdown, printReport, setSidebarOpen, setInspectorOpen],
   );
 
   useEffect(() => {
     window.rcaCommand = command;
+    window.rcaToast = toast;
     window.rcaNew = () => command('new');
     const key = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
@@ -239,8 +262,9 @@ export function App() {
     const c: Command[] = [{ id: 'new', group: 'Actions', label: 'New investigation', hint: '⌘N', run: () => command('new') }];
     if (inv) {
       TABS.forEach((t, i) => c.push({ id: `tab${i}`, group: 'Go to', label: t.label, hint: `⌘${i + 1}`, run: () => setTab(t.id) }));
-      c.push({ id: 'export', group: 'Actions', label: 'Export report as Markdown', hint: '⌘E', run: () => command('export') });
-      c.push({ id: 'print', group: 'Actions', label: 'Print or save as PDF', hint: '⌘P', run: () => command('print') });
+      c.push({ id: 'export', group: 'Actions', label: 'Export report as PDF', hint: '⌘E', run: () => command('export') });
+      c.push({ id: 'exportMd', group: 'Actions', label: 'Export report as Markdown', hint: '⇧⌘E', run: () => command('exportMd') });
+      c.push({ id: 'print', group: 'Actions', label: 'Print report', hint: '⌘P', run: () => command('print') });
       if (inv.synthesis) c.push({ id: 'copy', group: 'Actions', label: 'Copy summary', run: copySummary });
       DEPTHS.forEach((d) => c.push({ id: `again-${d.id}`, group: 'Actions', label: `Run this again: ${d.name}`, run: () => runAgain(inv.id, d.id) }));
     }
@@ -436,14 +460,22 @@ export function App() {
               <div className="spacer" />
               {running ? (
                 <>
-                  <span className="elapsed">{elapsed(inv.stats.startedAt)}</span>
+                  <span className="elapsed">
+                    {elapsed(inv.stats.startedAt)}
+                    {inv.stats.costUsd > 0 && ` · $${inv.stats.costUsd.toFixed(2)}`}
+                  </span>
                   <button className="btn danger" onClick={() => api(`/investigations/${inv.id}/cancel`, { method: 'POST' })}>
                     Stop
                   </button>
                 </>
               ) : (
                 <>
-                  {inv.stats.finishedAt && <span className="elapsed" title="How long this investigation took">{elapsed(inv.stats.startedAt, inv.stats.finishedAt)}</span>}
+                  {inv.stats.finishedAt && (
+                    <span className="elapsed" title="How long this investigation took, and what its model calls cost at standard API rates">
+                      {elapsed(inv.stats.startedAt, inv.stats.finishedAt)}
+                      {inv.stats.costUsd > 0 && ` · $${inv.stats.costUsd.toFixed(2)}`}
+                    </span>
+                  )}
                   <MenuButton
                     label="Run again ▾"
                     title="Run this question again at another depth"
@@ -454,8 +486,9 @@ export function App() {
                     className="btn icon"
                     title="More"
                     items={[
-                      { label: 'Export report…', hint: '⌘E', onSelect: () => command('export'), disabled: !inv.frame },
-                      { label: 'Print or save as PDF…', hint: '⌘P', onSelect: () => command('print') },
+                      { label: 'Export as PDF…', hint: '⌘E', onSelect: () => command('export'), disabled: !inv.frame },
+                      { label: 'Export as Markdown…', hint: '⇧⌘E', onSelect: () => command('exportMd'), disabled: !inv.frame },
+                      { label: 'Print report…', hint: '⌘P', onSelect: () => command('print'), disabled: !inv.frame },
                       { label: 'Copy summary', onSelect: copySummary, disabled: !inv.synthesis },
                       { label: 'Rename…', onSelect: () => setRenaming(true), disabled: !inv.frame },
                       { separator: true, label: '' },
@@ -512,6 +545,7 @@ export function App() {
                   />
                 )}
                 {tab === 'activity' && <Activity inv={inv} />}
+                {tab === 'report' && <ReportView inv={inv} onPdf={() => command('export')} onPrint={() => command('print')} onMarkdown={() => command('exportMd')} />}
               </div>
               {showInspector && selected && (
                 <div className="inspector-wrap" style={{ width: inspectorW }}>
@@ -524,7 +558,7 @@ export function App() {
         )}
       </main>
 
-      {menu && <Menu {...menu} onClose={() => setMenu(null)} />}
+      {menu && <Menu {...menu} onClose={closeMenu} />}
       {palette && <Palette commands={commands} onClose={() => setPalette(false)} />}
       <Toasts />
     </div>

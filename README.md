@@ -63,15 +63,26 @@ The window drags from anywhere along the top, remembers its size, text size and 
 | Keys | Action |
 |---|---|
 | ⌘N | New investigation |
-| ⌘1 to ⌘5 | Findings, causal map, matrix, evidence, activity |
+| ⌘1 to ⌘6 | Findings, causal map, matrix, evidence, activity, report |
 | ⌘K | Command palette: jump to any investigation or action |
 | ⌘F | Search investigations |
 | ⌃⌘S, ⌥⌘I | Show or hide the sidebar, the inspector |
 | ⌘[ and ⌘] | Back and forward |
-| ⌘E, ⌘P | Export the report as Markdown, print or save as PDF |
+| ⌘E, ⇧⌘E | Export the report as PDF, as Markdown |
+| ⌘P | Print the report |
 | ⌘+, ⌘−, ⌘0 | Text size |
 
 On the causal map, drag to pan, pinch or ⌘-scroll to zoom, and use the arrow keys to walk the tree. Right-click an investigation in the sidebar to rename it, export it, or run it again at another depth.
+
+### The report
+
+Every investigation produces a finished document: the question and the bottom line on page one with the key numbers and what the run cost, then the summary, the causal tree, each root cause with its strongest evidence for and against, what was ruled out, what to do, what to watch, and the limits of the conclusion. The problem baseline, the full scoring matrix and the evidence register follow as appendices. The Report tab previews it; ⌘E saves it as a paginated PDF.
+
+To produce the PDF from a script, without opening the app:
+
+```sh
+"/Applications/RCA Crunch.app/Contents/MacOS/RCACrunch" --export-pdf <investigation-id> report.pdf
+```
 
 Investigations are stored in a local SQLite database at `data/rcacrunch.db`. Nothing leaves the machine except the model calls and the web research they perform.
 

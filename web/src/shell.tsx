@@ -95,19 +95,19 @@ export function Menu({ x, y, items, onClose }: { x: number; y: number; items: Me
   useEffect(() => {
     const r = ref.current?.getBoundingClientRect();
     if (r) setPos({ x: Math.min(x, window.innerWidth - r.width - 8), y: Math.min(y, window.innerHeight - r.height - 8) });
-    const close = () => onClose();
+    const outside = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) onClose();
+    };
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('mousedown', close);
-    window.addEventListener('blur', close);
+    document.addEventListener('mousedown', outside, true);
     window.addEventListener('keydown', key);
     return () => {
-      window.removeEventListener('mousedown', close);
-      window.removeEventListener('blur', close);
+      document.removeEventListener('mousedown', outside, true);
       window.removeEventListener('keydown', key);
     };
   }, [x, y, onClose]);
   return (
-    <div ref={ref} className="menu" style={{ left: pos.x, top: pos.y }} onMouseDown={(e) => e.stopPropagation()}>
+    <div ref={ref} className="menu" style={{ left: pos.x, top: pos.y }}>
       {items.map((it, i) =>
         it.separator ? (
           <div key={i} className="menu-sep" />
@@ -133,20 +133,25 @@ export function Menu({ x, y, items, onClose }: { x: number; y: number; items: Me
 /** A button that opens a menu beneath itself. */
 export function MenuButton({ label, title, items, className = 'btn' }: { label: ReactNode; title?: string; items: MenuItem[]; className?: string }) {
   const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  // A press on the button while its menu is open closes it; the click that follows must not reopen it.
+  const wasOpen = useRef(false);
+  const close = useCallback(() => setAt(null), []);
   return (
     <>
       <button
         className={className}
         title={title}
-        onMouseDown={(e) => e.stopPropagation()}
+        onMouseDown={() => {
+          wasOpen.current = at !== null;
+        }}
         onClick={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
-          setAt(at ? null : { x: r.left, y: r.bottom + 4 });
+          setAt(wasOpen.current ? null : { x: r.left, y: r.bottom + 4 });
         }}
       >
         {label}
       </button>
-      {at && <Menu x={at.x} y={at.y} items={items} onClose={() => setAt(null)} />}
+      {at && <Menu x={at.x} y={at.y} items={items} onClose={close} />}
     </>
   );
 }

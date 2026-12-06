@@ -9,6 +9,7 @@ import { streamSSE } from 'hono/streaming';
 import { BANNER } from './banner.ts';
 import { Engine } from './engine/engine.ts';
 import { MODEL_REASON, MODEL_RESEARCH } from './engine/llm.ts';
+import { toHtml } from './engine/report-html.ts';
 import { toMarkdown } from './engine/report.ts';
 import { DB_PATH, SqliteStore } from './engine/store.ts';
 import { PROFILES, type DomainId, type Profile } from './engine/types.ts';
@@ -61,6 +62,12 @@ app.post('/api/investigations/:id/cancel', (c) => c.json({ ok: engine.cancel(c.r
 app.post('/api/investigations/:id/nodes/:nodeId/expand', (c) => {
   const inv = engine.expandNode(c.req.param('id'), c.req.param('nodeId'));
   return inv ? c.json({ ok: true }) : c.json({ error: 'That cause cannot be traced further right now.' }, 409);
+});
+
+app.get('/api/investigations/:id/report.html', (c) => {
+  const inv = engine.get(c.req.param('id'));
+  if (!inv) return c.json({ error: 'Not found' }, 404);
+  return c.html(toHtml(inv, { print: c.req.query('print') === '1' }));
 });
 
 app.get('/api/investigations/:id/report.md', (c) => {
@@ -126,3 +133,17 @@ serve({ fetch: app.fetch, port: PORT, hostname: '127.0.0.1' }, () => {
   console.log(`RCA Crunch listening on http://127.0.0.1:${PORT}  (database: ${DB_PATH})`);
   if (recovered) console.log(`${recovered} investigation(s) were interrupted by the last shutdown.`);
 });
+
+// When the Mac app starts the engine it passes its own process id. If the app goes away without
+// stopping the engine (a crash, a force quit), the engine exits once nothing is running, so a
+// later launch never talks to a stale copy.
+const owner = Number(process.env.RCA_OWNER_PID);
+if (owner > 0) {
+  setInterval(() => {
+    try {
+      process.kill(owner, 0);
+    } catch {
+      if (!engine.busy()) process.exit(0);
+    }
+  }, 3000).unref();
+}

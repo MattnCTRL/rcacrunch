@@ -9,6 +9,7 @@ declare global {
     webkit?: { messageHandlers?: Record<string, { postMessage(msg: unknown): void }> };
     rcaNew?: () => void;
     rcaCommand?: (name: string, arg?: string) => void;
+    rcaToast?: (msg: string) => void;
   }
 }
 

@@ -531,3 +531,28 @@ export function Activity({ inv }: { inv: Investigation }) {
     </div>
   );
 }
+
+/** The finished report, exactly as it prints and exports. */
+export function ReportView({ inv, onPdf, onPrint, onMarkdown }: { inv: Investigation; onPdf: () => void; onPrint: () => void; onMarkdown: () => void }) {
+  if (!inv.frame) return <div className="empty">The report is written once the baseline is established.</div>;
+  // Reload the preview when the investigation reaches a new state, not on every progress tick.
+  const stamp = `${inv.id}:${inv.status}:${inv.synthesis ? 'final' : inv.stats.expansions}:${inv.frame.title}`;
+  return (
+    <div className="report">
+      <div className="report-bar">
+        <span>{inv.synthesis ? 'This is the document that prints and exports.' : 'Preview of the report so far. It fills in as the investigation runs.'}</span>
+        <div className="spacer" />
+        <button className="btn" onClick={onMarkdown}>
+          Markdown
+        </button>
+        <button className="btn" onClick={onPrint}>
+          Print
+        </button>
+        <button className="btn primary" onClick={onPdf}>
+          Save as PDF
+        </button>
+      </div>
+      <iframe key={stamp} title="Report" src={`/api/investigations/${inv.id}/report.html`} />
+    </div>
+  );
+}

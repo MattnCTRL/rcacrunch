@@ -101,6 +101,11 @@ export class Engine {
     return this.live.get(id)?.inv ?? this.store.get(id);
   }
 
+  /** True while any investigation is in progress. */
+  busy(): boolean {
+    return this.live.size > 0;
+  }
+
   isRunning(id: string): boolean {
     return this.live.has(id);
   }
