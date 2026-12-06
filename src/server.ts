@@ -1,0 +1,128 @@
+// Local HTTP server: the API the app talks to, a live event stream per investigation, and the
+// built web UI. Binds to localhost only.
+
+import { existsSync, readFileSync } from 'node:fs';
+import { extname, join, resolve } from 'node:path';
+import { serve } from '@hono/node-server';
+import { Hono } from 'hono';
+import { streamSSE } from 'hono/streaming';
+import { BANNER } from './banner.ts';
+import { Engine } from './engine/engine.ts';
+import { MODEL_REASON, MODEL_RESEARCH } from './engine/llm.ts';
+import { toMarkdown } from './engine/report.ts';
+import { DB_PATH, SqliteStore } from './engine/store.ts';
+import { PROFILES, type DomainId, type Profile } from './engine/types.ts';
+
+const PORT = Number(process.env.RCA_PORT || 4477);
+const WEB = resolve('dist/web');
+const store = new SqliteStore();
+const recovered = store.recover();
+const engine = new Engine(store);
+const app = new Hono();
+
+const DOMAIN_IDS = ['auto', 'markets', 'operations', 'software', 'business', 'decision', 'general'];
+
+app.get('/api/health', (c) => c.json({ ok: true, models: { reason: MODEL_REASON, research: MODEL_RESEARCH }, db: DB_PATH }));
+
+app.get('/api/investigations', (c) => c.json(store.list()));
+
+app.post('/api/investigations', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const statement = String(body.statement || '').trim();
+  if (statement.length < 8) return c.json({ error: 'Describe the problem in a sentence or more.' }, 400);
+  const profile: Profile = body.profile in PROFILES ? body.profile : 'standard';
+  const domain = (DOMAIN_IDS.includes(body.domain) ? body.domain : 'auto') as DomainId | 'auto';
+  const asOf = /^\d{4}-\d{2}-\d{2}$/.test(body.asOf) ? body.asOf : new Intl.DateTimeFormat('en-CA').format(new Date());
+  const inv = engine.create({ statement, context: String(body.context || '').trim() || undefined, domain, profile, asOf });
+  return c.json({ id: inv.id });
+});
+
+app.get('/api/investigations/:id', (c) => {
+  const inv = engine.get(c.req.param('id'));
+  return inv ? c.json(inv) : c.json({ error: 'not found' }, 404);
+});
+
+app.patch('/api/investigations/:id', async (c) => {
+  const body = await c.req.json().catch(() => ({}));
+  const title = String(body.title || '').trim();
+  if (!title) return c.json({ error: 'A title is required.' }, 400);
+  return engine.rename(c.req.param('id'), title) ? c.json({ ok: true }) : c.json({ error: 'This investigation cannot be renamed yet.' }, 409);
+});
+
+app.delete('/api/investigations/:id', (c) => {
+  const id = c.req.param('id');
+  engine.cancel(id);
+  store.remove(id);
+  return c.json({ ok: true });
+});
+
+app.post('/api/investigations/:id/cancel', (c) => c.json({ ok: engine.cancel(c.req.param('id')) }));
+
+app.post('/api/investigations/:id/nodes/:nodeId/expand', (c) => {
+  const inv = engine.expandNode(c.req.param('id'), c.req.param('nodeId'));
+  return inv ? c.json({ ok: true }) : c.json({ error: 'That cause cannot be traced further right now.' }, 409);
+});
+
+app.get('/api/investigations/:id/report.md', (c) => {
+  const inv = engine.get(c.req.param('id'));
+  if (!inv) return c.text('not found', 404);
+  const name = (inv.frame?.title || 'rca-report').replace(/[^\w -]+/g, '').trim().replace(/\s+/g, '-');
+  return c.body(toMarkdown(inv), 200, {
+    'Content-Type': 'text/markdown; charset=utf-8',
+    'Content-Disposition': `attachment; filename="${name}.md"`,
+  });
+});
+
+app.get('/api/investigations/:id/events', (c) => {
+  const id = c.req.param('id');
+  return streamSSE(c, async (stream) => {
+    const inv = engine.get(id);
+    if (!inv) return;
+    await stream.writeSSE({ event: 'state', data: JSON.stringify(inv) });
+    let open = true;
+    const queue: { event: string; data: string }[] = [];
+    let wake: (() => void) | null = null;
+    const off = engine.subscribe(id, (e) => {
+      queue.push(e.type === 'state' ? { event: 'state', data: JSON.stringify(e.investigation) } : { event: 'log', data: JSON.stringify(e.entry) });
+      wake?.();
+    });
+    stream.onAbort(() => {
+      open = false;
+      off();
+      wake?.();
+    });
+    while (open) {
+      while (queue.length) await stream.writeSSE(queue.shift()!);
+      await new Promise<void>((res) => {
+        wake = res;
+        setTimeout(res, 15_000);
+      });
+      wake = null;
+      if (open && !queue.length) await stream.writeSSE({ event: 'ping', data: '1' });
+    }
+  });
+});
+
+// Static web UI
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json',
+  '.woff2': 'font/woff2',
+};
+app.get('*', (c) => {
+  const path = c.req.path === '/' ? '/index.html' : c.req.path;
+  const file = join(WEB, path);
+  const target = file.startsWith(WEB) && existsSync(file) ? file : join(WEB, 'index.html');
+  if (!existsSync(target)) return c.text('The web UI has not been built. Run: npm run build:web', 503);
+  return c.body(readFileSync(target), 200, { 'Content-Type': MIME[extname(target)] || 'application/octet-stream' });
+});
+
+serve({ fetch: app.fetch, port: PORT, hostname: '127.0.0.1' }, () => {
+  console.log(BANNER);
+  console.log(`RCA Crunch listening on http://127.0.0.1:${PORT}  (database: ${DB_PATH})`);
+  if (recovered) console.log(`${recovered} investigation(s) were interrupted by the last shutdown.`);
+});
